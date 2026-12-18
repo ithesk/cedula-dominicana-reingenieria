@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Recupera la clave pública de la raíz CSCA de la JCE sin esperar a que la publique.
+
+Cómo funciona: el certificado firmante del SOD (`JCE DS 0x`) está firmado por la raíz
+`CN=JCE CSCA` con ECDSA sobre P-384. Una firma ECDSA permite **recuperar** las claves
+públicas candidatas que pudieron producirla (para cada curva hay dos o cuatro). De los
+candidatos, la raíz verdadera es el que cumple:
+
+    SHA-1( punto EC sin comprimir ) == Authority Key Identifier del DSC
+
+porque el SKI de un certificado X.509 es precisamente ese SHA-1 (RFC 5280, método 1).
+Con la clave recuperada se verifica la firma del DSC y se puede comprobar que dos
+certificados firmantes distintos (de dos cédulas distintas) encadenan a la misma raíz.
+
+Lo que sí y lo que no prueba:
+  - Prueba: que ambos DSC fueron firmados por la misma clave privada P-384, cuya clave
+    pública es esta, y que su SKI coincide con el AKI que declaran.
+  - No prueba: el nombre, la vigencia ni la revocación del certificado de la raíz (esos
+    campos no están en la firma). Para eso sigue haciendo falta que la JCE publíquela.
+  - Es un anclaje por primera observación (TOFU): sirve desde ya para fijar una raíz
+    y detectar firmantes nuevos; cuando la JCE publique su CSCA, se compara byte a byte.
+
+Uso:
+    pip install ecdsa
+    python3 herramientas/recuperar-raiz-ecdsa.py Pruebas/vectores/dsc-*.der
+    python3 herramientas/recuperar-raiz-ecdsa.py --autoprueba
+"""
+import argparse
+import hashlib
+import sys
+
+try:
+    from ecdsa import VerifyingKey, NIST384p, BadSignatureError
+    from ecdsa.util import sigdecode_der
+except ImportError:
+    raise SystemExit("Falta la dependencia: pip install ecdsa")
+
+# OID 2.5.29.35 = authorityKeyIdentifier
+OID_AKI = bytes.fromhex("0603551d23")
+
+
+def hijos(b):
+    """Hijos TLV de un DER construido: lista de (etiqueta, contenido, TLV completo)."""
+    out, i = [], 0
+    while i < len(b):
+        ini = i
+        etiqueta = b[i]; i += 1
+        l = b[i]; i += 1
+        if l & 0x80:
+            n = l & 0x7F
+            l = int.from_bytes(b[i:i + n], "big")
+            i += n
+        out.append((etiqueta, b[i:i + l], b[ini:i + l]))
+        i += l
+    return out
+
+
+def aki_del_certificado(der):
+    """Extrae el keyIdentifier de la extensión authorityKeyIdentifier."""
+    cert = hijos(der)[0][1]
+    tbs = hijos(cert)[0][1]
+    # Buscamos la extensión por su OID codificado y leemos su OCTET STRING.
+    pos = tbs.find(OID_AKI)
+    while pos != -1:
+        resto = tbs[pos + len(OID_AKI):]
+        # extension ::= SEQUENCE { extnID, critical BOOLEAN OPTIONAL, extnValue OCTET STRING }
+        try:
+            # Tras el OID vienen los campos de la extensión: [critical BOOLEAN,] extnValue.
+            campos = hijos(resto)
+            if campos[0][0] == 0x01:            # critical presente
+                campos = campos[1:]
+            octet = campos[0][1]                 # OCTET STRING extnValue
+            interna = hijos(octet)[0][1]         # SEQUENCE AuthorityKeyIdentifier
+            keyid = hijos(interna)[0][1]         # [0] IMPLICIT keyIdentifier
+            return keyid.hex()
+        except (IndexError, ValueError):
+            pass
+        pos = tbs.find(OID_AKI, pos + 1)
+    return None
+
+
+def recuperar(der):
+    """Devuelve (clave_candidata, aki) donde SHA-1(punto) == AKI, o (None, aki)."""
+    try:
+        cert = hijos(der)[0][1]
+        c = hijos(cert)
+        tbs_tlv, firma_der = c[0][2], c[2][1][1:]  # BIT STRING sin el byte de bits no usados
+    except (IndexError, ValueError):
+        return None, None
+    aki = aki_del_certificado(der)
+    if not aki:
+        return None, None
+    digest = hashlib.sha384(tbs_tlv).digest()   # el DSC va firmado con ECDSA-SHA384
+    for k in VerifyingKey.from_public_key_recovery_with_digest(
+            firma_der, digest, NIST384p, sigdecode=sigdecode_der):
+        punto = k.to_string("uncompressed")
+        if hashlib.sha1(punto).hexdigest() == aki:
+            try:
+                k.verify(firma_der, tbs_tlv, hashfunc=hashlib.sha384, sigdecode=sigdecode_der)
+            except BadSignatureError:
+                return None, aki
+            return k, aki
+    return None, aki
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("dsc", nargs="*", help="certificados firmantes (DER) del SOS/EF.SOD")
+    ap.add_argument("--autoprueba", action="store_true", help="usa los vectores de Pruebas/vectores")
+    args = ap.parse_args()
+
+    rutas = args.dsc
+    if args.autoprueba:
+        import glob, os
+        base = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Pruebas", "vectores")
+        rutas = sorted(glob.glob(os.path.join(base, "dsc-*.der")))
+    if not rutas:
+        ap.error("indica al menos un certificado DSC (o usa --autoprueba)")
+
+    claves = []
+    for ruta in rutas:
+        with open(ruta, "rb") as f:
+            der = f.read()
+        clave, aki = recuperar(der)
+        if clave is None:
+            print(f"{ruta}: sin coincidencia SKI con AKI ({aki})")
+            continue
+        punto = clave.to_string("uncompressed")
+        claves.append(punto)
+        print(f"{ruta}: clave raíz recuperada · SKI = AKI = {aki}")
+        print(f"   sha256(punto) = {hashlib.sha256(punto).hexdigest()}")
+        print(f"   X = {punto[1:49].hex()}")
+        print(f"   Y = {punto[49:].hex()}")
+
+    if len(claves) >= 2:
+        iguales = all(c == claves[0] for c in claves)
+        print("¿todas las firmas encadenan a la misma raíz?", "sí" if iguales else "NO")
+        if not iguales:
+            sys.exit(2)
+    if claves:
+        print("\nClave pública recuperada (PEM):")
+        print(VerifyingKey.from_string(claves[0], curve=NIST384p).to_pem().decode())
+
+
+if __name__ == "__main__":
+    main()

@@ -152,6 +152,28 @@ Esa clave solo está atada al emisor por el hash firmado del `EF.SOD` (y su raí
 parámetros PACE por `CardSecurity` (firmante de desarrollo). Hoy, ninguna de las dos cadenas
 llega a una raíz publicada.
 
+### Sin esperar a la JCE: la clave raíz se recupera de la firma
+
+El certificado firmante del SOD (`JCE DS 02`) va firmado por `JCE CSCA` con ECDSA sobre
+P-384. Una firma ECDSA permite **recuperar** las claves públicas candidatas que la
+produjeron; de ellas, la raíz es la que cumple `SHA-1(punto EC) == AKI del DSC`
+(el SKI es exactamente ese SHA-1). Resultado el 18 de diciembre de 2026:
+
+    X = a0f14e42…00b8415d 3b652e82…b9ac294fbe5c
+    Y = df4bf78c…f50fdff2 55ac3749…0fe32639
+    SHA-256 del punto: 3fd06229dbe8570a…
+    SHA-1 (SKI = AKI): e8090eb7d5c71ffe568f0654a4675af5ea264bb8
+
+La misma raíz sale de dos `JCE DS 02` distintos (uno de esta cédula y otro de la cédula
+de la auditoría de Factor, con número de serie distinto), y con ella verifican las dos
+firmas de DSC. La clave pública queda en `herramientas/csca-jce-clave-recuperada.pem` y
+el método en `herramientas/recuperar-raiz-ecdsa.py` (`pip install ecdsa`).
+
+Es un anclaje por primera observación: prueba que ambos DSC los firmó la misma clave
+privada P-384 y fija esa raíz para verificar firmantes futuros; **no** prueba el nombre,
+la vigencia ni la revocación del certificado de la raíz (eso solo lo da el que la JCE
+publique). Cuando lo publique, se compara byte a byte.
+
 `herramientas/vigilar-csca.py` consulta `ca.jce.gob.do` (DNS público, DNS de la JCE y el borde de
 Oracle Cloud por IP con SNI correcto) y avisa cuando cambie algo respecto a la consulta anterior.
 Estado el 18 de diciembre de 2026: **NXDOMAIN en el DNS autoritativo**; en las IPs que el nombre
@@ -397,7 +419,10 @@ hay nada" de "no llegué a mirar".**
     ├── Info.plist              AIDs, permisos, OSLogPreferences (depuración)
     └── Validador.entitlements  entitlement de NFC
 ├── Terceros/NFCPassportReader/ copia local 3.0.2 con lectura de EF.CardSecurity y PACE con CAN
-└── herramientas/vigilar-csca.py vigilante del anfitrión del CSCA (DNS y borde de Oracle Cloud)
+└── herramientas/
+    ├── abrir-cert.py            utilidad PC/SC del propio documento
+    ├── recuperar-raiz-ecdsa.py  recupera la clave pública de JCE CSCA desde la firma del DSC
+    └── vigilar-csca.py          vigilante del anfitrión del CSCA (DNS y borde de Oracle Cloud)
 ```
 
 ## 14. Avisos
