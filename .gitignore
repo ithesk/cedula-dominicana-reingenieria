@@ -10,11 +10,16 @@ Documents/
 constancias/
 *.der
 *.bin
+# ...salvo los vectores de prueba inventados de CardSecurity.
+!Pruebas/vectores/*.der
+!Pruebas/vectores/*.bin
 csca-jce.pem
 cert-autenticacion.der
 # Trazas: contienen la llave del documento y datos personales.
 traza*.txt
 exploracion*.txt
+# Estado del vigilante del CSCA (se regenera en cada pasada).
+herramientas/estado-csca.json
 
 # === Generado / compilación ===
 ValidadorCedula.xcodeproj/
