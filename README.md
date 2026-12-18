@@ -57,7 +57,9 @@ En concreto: `id-PACE-ECDH-GM-AES-CBC-CMAC-256` — intercambio de claves ECDH s
 
 **La llave no es secreta**: se deriva de la **MRZ impresa en el reverso** (formato TD1, tres
 líneas de 30 caracteres) — número de documento, fecha de nacimiento y fecha de expiración.
-Quien tiene la cédula puede derivarla.
+Quien tiene la cédula puede derivarla. **Comprobado el 18/12/2026: el chip también acepta el
+CAN** (seis dígitos impresos en el frente, referencia PACE `0x02`) — las dos lecturas, CAN y
+MRZ, abren el chip y devuelven los mismos grupos. Una foto del frente basta para leerlo.
 
 **El detalle fino:** el serial del plástico tiene 10 caracteres (p. ej. `AB01234567`) y el
 campo de documento de la MRZ admite 9, así que ICAO obliga a partirlo. Hay dos formas de armar
@@ -258,7 +260,7 @@ Extraído de los volcados, sin nuevas lecturas:
 | Cambiar los datos de una cédula real | Firma + hashes del SOD | 🟢 muy fuerte (verificado) |
 | Clonar el chip a uno en blanco | Chip Authentication + `EF.CardSecurity` | 🟠 depende del anclaje de los dos dominios |
 | Fabricar una falsa desde cero | Firma del emisor contra el CSCA | 🟠 **hueco: falta el CSCA** |
-| Leer los datos sin permiso | PACE (llave de la MRZ del reverso) | 🔴 débil por diseño |
+| Leer los datos sin permiso | PACE (MRZ del reverso **o CAN del frente**: ambos aceptados) | 🔴 débil por diseño |
 | Suplantar al titular | Face-match + liveness | 🟠 depende del validador |
 
 **El hueco importante:** sin el CSCA de la JCE, hoy **nadie puede probar offline que una cédula
@@ -338,9 +340,16 @@ La lógica pura (derivación de la llave y parser de la MRZ) se prueba en el Mac
 ```
 
 La aplicación admite además abrir el chip con el **CAN** (seis dígitos del frente) en vez de la
-MRZ: es una prueba abierta — el CAN va impreso, y si el chip lo acepta una foto del frente basta.
-Para eso la dependencia local `Terceros/NFCPassportReader` está en la 3.0.2 con dos añadidos:
-lee `EF.CardSecurity` tras PACE y acepta `PassportAccessKey.can` (la 2.x no lo soportaba).
+MRZ. Lectura real del 18/12/2026: **el chip acepta los dos**. Para eso la dependencia local
+`Terceros/NFCPassportReader` está en la 3.0.2 con dos añadidos: lee `EF.CardSecurity` tras PACE
+y acepta `PassportAccessKey.can` (la 2.x no lo soportaba).
+
+Lectura propia del `EF.CardSecurity` real (18/12/2026): 1225 bytes, sha256 `09b130…de7bf` —
+idéntico byte a byte al objeto que publicó Factor en otra cédula—, firmante
+`C=DE, O=cryptovision, OU=development, CN=DS` (RSA-1024, huella `4EB2…5704E2`, vigencia
+2019→2079), firma SHA-256 válida con fecha 2026-02-04, y contenido = `EF.CardAccess` exacto
+(22 bytes, `PACE-ECDH-GM-AES-CBC-CMAC-256`, versión 2, parámetro 15). No incluye el hash del
+DG14: ese va en el SOD.
 
 ## 12. Método y autocrítica
 

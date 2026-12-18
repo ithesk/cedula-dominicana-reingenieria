@@ -195,7 +195,13 @@ enum AnalizadorCardSecurity {
             if let cardAccess { coincideCardAccess = (contenido == cardAccess) }
         }
         var descripcionContenido: String?
-        if let contenido, let nodo = try? DER.nodo(contenido), let hijos = try? DER.hijos(nodo) {
+        if let contenido, var nodo = try? DER.nodo(contenido) {
+            // En la cédula real el contenido es un SET con un único PACEInfo dentro
+            // (idéntico a EF.CardAccess); aceptamos también el PACEInfo suelto.
+            if nodo.etiqueta == 0x31, let dentro = try? DER.hijos(nodo), let primero = dentro.first {
+                nodo = primero
+            }
+            let hijos = (try? DER.hijos(nodo)) ?? []
             if let oid = hijos.first.flatMap({ DER.oid($0) }) {
                 let nombre = nombresPACE[oid] ?? oid
                 var extra: [String] = []
