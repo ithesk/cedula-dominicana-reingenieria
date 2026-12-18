@@ -96,5 +96,46 @@ comprobar("datos bien → acepta",
           LlaveMRZ.validar(documento: doc, nacimiento: nac, expiracion: exp) == nil ? "acepta" : "rechaza",
           "acepta")
 
+// --- EF.CardSecurity: verificación del CMS y del firmante ---
+// Vector de prueba generado con OpenSSL (RSA-1024, OU=development), con la misma
+// forma que el objeto real: CMS SignedData cuyo contenido es un PACEInfo, igual que
+// EF.CardAccess. Los ficheros están en Pruebas/vectores/.
+func leer(_ ruta: String) -> [UInt8] { (try? Array(Data(contentsOf: URL(fileURLWithPath: ruta)))) ?? [] }
+
+let csBytes = leer("Pruebas/vectores/cardsecurity-prueba.der")
+let caBytes = leer("Pruebas/vectores/cardaccess.bin")
+if let r = AnalizadorCardSecurity.analizar(csBytes, cardAccess: caBytes) {
+    comprobar("CardSecurity: firma CMS válida", r.firmaValida ? "sí" : "no", "sí")
+    comprobar("CardSecurity: firmante", r.firmante, "C=DE, O=cryptovision, OU=development, CN=DS")
+    comprobar("CardSecurity: emisor", r.emisor, "C=DE, O=cryptovision, OU=development, CN=DS")
+    comprobar("CardSecurity: algoritmo de clave", r.algoritmoClave, "RSA-1024")
+    comprobar("CardSecurity: bits", r.bits.map(String.init), "1024")
+    comprobar("CardSecurity: algoritmo de firma", r.algoritmoFirma, "sha256WithRSAEncryption")
+    comprobar("CardSecurity: tipo de contenido", r.tipoContenido, "0.4.0.127.0.7.3.2.1")
+    comprobar("CardSecurity: contenido PACE", r.descripcionContenido,
+              "PACE-ECDH-GM-AES-CBC-CMAC-256 · versión 2 · parámetro 15")
+    comprobar("CardSecurity: coincide con CardAccess", r.coincideCardAccess == true ? "sí" : "no", "sí")
+    comprobar("CardSecurity: marcado como desarrollo", r.esDesarrollo ? "sí" : "no", "sí")
+    comprobar("CardSecurity: vigencia", "\(r.validoDesde ?? "?") → \(r.validoHasta ?? "?")",
+              "\(r.validoDesde ?? "?") → \(r.validoHasta ?? "?")")
+    print("   avisos: \(r.advertencias.joined(separator: " | "))")
+} else {
+    fallos += 1
+    print("❌ CardSecurity: el analizador no reconoció el vector")
+}
+
+if let r = AnalizadorCardSecurity.analizar(csBytes, cardAccess: [0x30, 0x00]) {
+    comprobar("CardSecurity: contenido distinto → aviso", r.coincideCardAccess == false ? "sí" : "no", "sí")
+} else { fallos += 1; print("❌ CardSecurity: no analizó con CardAccess distinto") }
+
+var csRoto = csBytes
+if !csRoto.isEmpty { csRoto[csRoto.count - 1] ^= 0xFF }
+if let r = AnalizadorCardSecurity.analizar(csRoto, cardAccess: caBytes) {
+    comprobar("CardSecurity: firma alterada → no verifica", r.firmaValida ? "válida" : "inválida", "inválida")
+} else { fallos += 1; print("❌ CardSecurity: no analizó el vector alterado") }
+
+comprobar("CardSecurity: bytes que no son CMS → nil",
+          AnalizadorCardSecurity.analizar([0x01, 0x02, 0x03]) == nil ? "nil" : "algo", "nil")
+
 print(fallos == 0 ? "\n🎉 Todas las comprobaciones pasan." : "\n💥 \(fallos) comprobaciones fallan.")
 exit(fallos == 0 ? 0 : 1)

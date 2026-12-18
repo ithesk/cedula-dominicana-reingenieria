@@ -4,9 +4,11 @@ options:
   createIntermediateGroups: true
 
 packages:
+  # Copia local de NFCPassportReader 3.0.2 (Terceros/NFCPassportReader), con dos añadidos:
+  #   - lee EF.CardSecurity (FID 011D) tras PACE y expone sus bytes y los de EF.CardAccess;
+  #   - admite PACE con CAN (PassportAccessKey.can), que la 2.x no soportaba.
   NFCPassportReader:
-    url: https://github.com/AndyQ/NFCPassportReader.git
-    from: "2.0.0"
+    path: Terceros/NFCPassportReader
 
 targets:
   ValidadorCedula:

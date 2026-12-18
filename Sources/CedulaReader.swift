@@ -65,6 +65,9 @@ struct Seguridad {
     var firmaVerificada: Bool
     /// Grupos que el SOD declara presentes en el chip.
     var gruposDeclarados: [String]
+    /// EF.CardSecurity: segundo dominio de confianza del chip (firma de los parámetros
+    /// PACE). Ausente si la lectura no lo trajo.
+    var cardSecurity: ResultadoCardSecurity?
 }
 
 enum EstadoLectura: Equatable {
@@ -129,7 +132,18 @@ final class CedulaReader: ObservableObject {
             dg13Texto: "NNN-NN-AAAA-NN-NNNNNNNN · 224 · 13449 · 1705 · 00", dg13Hex: "6D405C0A5F11…",
             seguridad: Seguridad(pace: "PACEStatus.success", bac: "notDone",
                                  chipAutenticado: true, sinManipular: true, firmaVerificada: false,
-                                 gruposDeclarados: ["DG1", "DG2", "DG3", "DG7", "DG11", "DG12", "DG13", "DG14"]))
+                                 gruposDeclarados: ["DG1", "DG2", "DG3", "DG7", "DG11", "DG12", "DG13", "DG14"],
+                                 cardSecurity: ResultadoCardSecurity(
+                                    firmante: "C=DE, O=cryptovision, OU=development, CN=DS",
+                                    emisor: "C=DE, O=cryptovision, OU=development, CN=CSCA",
+                                    algoritmoClave: "RSA-1024", bits: 1024,
+                                    validoDesde: "2019-12-31", validoHasta: "2079-12-31",
+                                    firmaValida: true, tipoContenido: "0.4.0.127.0.7.3.2.1",
+                                    descripcionContenido: "PACE-ECDH-GM-AES-CBC-CMAC-256 · versión 2 · parámetro 15",
+                                    coincideCardAccess: true, esDesarrollo: true,
+                                    algoritmoFirma: "sha256WithRSAEncryption",
+                                    advertencias: ["Clave RSA-1024: tamaño obsoleto para firmar un documento de identidad."],
+                                    firmadoEn: nil)))
         autenticidad = ResultadoAuth(integridad: true, firmaAncladaCSCA: false,
                                      habiaCSCA: false, veredicto: .integraSinAnclar)
         estado = .ok
@@ -187,12 +201,35 @@ final class CedulaReader: ObservableObject {
         anotar("Opción \(opcion.titulo) → llave MRZ: \(llave)")
         anotar("Acerca la cédula a la parte superior del reverso del iPhone…")
 
+        await leerChip(accessKey: .mrz(llave), cabecera: "opción \(opcion.titulo)")
+    }
+
+    /// Lee el chip usando el **CAN** (seis dígitos impresos en el frente de la tarjeta),
+    /// en vez de la llave de la MRZ. Es una prueba de investigación: ICAO permite ambos,
+    /// y no todos los chips aceptan el CAN. Solo funciona con PACE (no hay BAC de respaldo).
+    func leerConCAN(_ can: String) async {
+        let limpio = can.filter { $0.isNumber }
+        guard limpio.count == 6 else {
+            estado = .fallo("El CAN son seis dígitos impresos en el frente.")
+            anotar("⚠️ CAN inválido: se esperan 6 dígitos.")
+            return
+        }
+        llaveUsada = "CAN:\(limpio)"
+        datos = nil
+        estado = .leyendo
+        anotar("Acceso por CAN (frente) → \(limpio)")
+        anotar("Acerca la cédula a la parte superior del reverso del iPhone…")
+        await leerChip(accessKey: .can(limpio), cabecera: "CAN")
+    }
+
+    /// Camino común de lectura, con la llave que sea (MRZ o CAN). Todo lo que el SOD
+    /// declara y no está protegido por EAC: DG3 (huellas) y DG4 los descarta la propia
+    /// librería con skipSecureElements.
+    private func leerChip(accessKey: PassportAccessKey, cabecera: String) async {
         let inicio = Date()
         do {
-            // Todo lo que el SOD de la cédula declara y no está protegido por EAC.
-            // DG3 (huellas) y DG4 los descarta la propia librería con skipSecureElements.
             let documento = try await lector.readPassport(
-                mrzKey: llave,
+                accessKey: accessKey,
                 tags: [.COM, .SOD, .DG1, .DG2, .DG7, .DG11, .DG12, .DG13, .DG14, .DG15],
                 customDisplayMessage: mensajeEnPantalla
             )
@@ -202,13 +239,18 @@ final class CedulaReader: ObservableObject {
             volcarGrupos(documento)
             estado = .ok
             anotar(veredictoEnBitacora())
+            if let cs = datos?.seguridad.cardSecurity {
+                anotar("🧩 CardSecurity: firma \(cs.firmaValida ? "válida" : "NO válida") · \(cs.firmante ?? "sin firmante") · \(cs.algoritmoClave ?? "?")")
+            } else {
+                anotar("🧩 CardSecurity: no leído")
+            }
             anotar("✅ Lectura correcta. Grupos leídos: \(datos?.gruposLeidos.joined(separator: ", ") ?? "—")")
-            capturarTraza(desde: inicio, cabecera: "opción \(opcion.titulo) · OK")
+            capturarTraza(desde: inicio, cabecera: "\(cabecera) · OK")
         } catch {
             let descripcion = explicar(error)
             estado = .fallo(descripcion)
             anotar("❌ \(descripcion)")
-            capturarTraza(desde: inicio, cabecera: "opción \(opcion.titulo) · FALLO: \(descripcion)")
+            capturarTraza(desde: inicio, cabecera: "\(cabecera) · FALLO: \(descripcion)")
         }
     }
 
@@ -221,6 +263,16 @@ final class CedulaReader: ObservableObject {
         try? FileManager.default.createDirectory(at: carpeta, withIntermediateDirectories: true)
 
         var escritos: [String] = []
+        // EF.CardSecurity y EF.CardAccess no son grupos: se guardan aparte para poder
+        // verificar la firma en el Mac o con `herramientas/`.
+        if let cs = documento.cardSecurityRaw, !cs.isEmpty,
+           (try? Data(cs).write(to: carpeta.appendingPathComponent("CardSecurity.der"))) != nil {
+            escritos.append("CardSecurity(\(cs.count)b)")
+        }
+        if let ca = documento.cardAccessRaw, !ca.isEmpty,
+           (try? Data(ca).write(to: carpeta.appendingPathComponent("CardAccess.bin"))) != nil {
+            escritos.append("CardAccess(\(ca.count)b)")
+        }
         for (id, grupo) in documento.dataGroupsRead where !grupo.data.isEmpty {
             let destino = carpeta.appendingPathComponent("\(id).bin")
             if (try? Data(grupo.data).write(to: destino)) != nil {
@@ -314,7 +366,10 @@ final class CedulaReader: ObservableObject {
                 chipAutenticado: chipAutenticado,
                 sinManipular: documento.passportDataNotTampered,
                 firmaVerificada: documento.passportCorrectlySigned,
-                gruposDeclarados: documento.dataGroupHashes.keys.map { "\($0)" }.sorted()
+                gruposDeclarados: documento.dataGroupHashes.keys.map { "\($0)" }.sorted(),
+                cardSecurity: documento.cardSecurityRaw.flatMap {
+                    AnalizadorCardSecurity.analizar($0, cardAccess: documento.cardAccessRaw)
+                }
             )
         )
     }

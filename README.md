@@ -130,6 +130,31 @@ Con dos cédulas se vieron **dos firmantes distintos pero la misma raíz**: con 
 se validan ambas y todas las futuras. La JCE rota el firmante cada trimestre — el CSCA es el
 único ancla estable.
 
+### El segundo dominio de confianza: `EF.CardSecurity`
+
+El chip guarda **dos objetos firmados con firmantes distintos**, y esa separación importa:
+
+| Objeto | Qué firma | Firmante | Ancla |
+|---|---|---|---|
+| `EF.SOD` | los hashes de los grupos (identidad) | `JCE DS 01/02` (EC de producción) | `JCE CSCA` (sin publicar) |
+| `EF.CardSecurity` (FID `011D`) | los parámetros PACE (contenido igual a `EF.CardAccess`) | `CN=DS, OU=development, O=cryptovision` (**RSA-1024**) | `CN=CSCA, OU=development, O=cryptovision` (no está en el chip) |
+
+La auditoría de Factor Inc. (noviembre de 2026) publicó que ese firmante de `CardSecurity` es
+una clave **RSA-1024 de desarrollo** del proveedor, válida de 2019 a 2079, y que el URI del
+ancla (`https://ca.jce.gob.do/csca`) no resuelve. Nuestro verificador (`Sources/CardSecurity.swift`)
+comprueba la firma CMS, mide el firmante y compara el contenido firmado con `EF.CardAccess`.
+La aplicación lee `EF.CardSecurity` en cada lectura y lo muestra en su propia sección.
+
+Consecuencia práctica para la tabla de seguridad: la Chip Authentication usa la clave de `DG14`.
+Esa clave solo está atada al emisor por el hash firmado del `EF.SOD` (y su raíz ausente), y los
+parámetros PACE por `CardSecurity` (firmante de desarrollo). Hoy, ninguna de las dos cadenas
+llega a una raíz publicada.
+
+`herramientas/vigilar-csca.py` consulta `ca.jce.gob.do` (DNS público, DNS de la JCE y el borde de
+Oracle Cloud por IP con SNI correcto) y avisa cuando cambie algo respecto a la consulta anterior.
+Estado el 18 de diciembre de 2026: **NXDOMAIN en el DNS autoritativo**; en las IPs que el nombre
+tuvo antes, el borde devuelve 503 en todas las rutas.
+
 ## 5. Cinco applets en un chip
 
 El catálogo de la tarjeta (`EF.DIR`) revela que no hay un applet, sino **cinco**. Los nombres
@@ -231,7 +256,7 @@ Extraído de los volcados, sin nuevas lecturas:
 | Ataque | Defensa | Fuerza |
 |---|---|---|
 | Cambiar los datos de una cédula real | Firma + hashes del SOD | 🟢 muy fuerte (verificado) |
-| Clonar el chip a uno en blanco | Chip Authentication | 🟢 muy fuerte (verificado) |
+| Clonar el chip a uno en blanco | Chip Authentication + `EF.CardSecurity` | 🟠 depende del anclaje de los dos dominios |
 | Fabricar una falsa desde cero | Firma del emisor contra el CSCA | 🟠 **hueco: falta el CSCA** |
 | Leer los datos sin permiso | PACE (llave de la MRZ del reverso) | 🔴 débil por diseño |
 | Suplantar al titular | Face-match + liveness | 🟠 depende del validador |
@@ -309,8 +334,13 @@ Requisitos que no se pueden esquivar:
 La lógica pura (derivación de la llave y parser de la MRZ) se prueba en el Mac **sin iPhone**:
 
 ```bash
-./probar.sh    # 27/27 comprobaciones, con datos ficticios
+./probar.sh    # 41/41 comprobaciones, con datos ficticios
 ```
+
+La aplicación admite además abrir el chip con el **CAN** (seis dígitos del frente) en vez de la
+MRZ: es una prueba abierta — el CAN va impreso, y si el chip lo acepta una foto del frente basta.
+Para eso la dependencia local `Terceros/NFCPassportReader` está en la 3.0.2 con dos añadidos:
+lee `EF.CardSecurity` tras PACE y acepta `PassportAccessKey.can` (la 2.x no lo soportaba).
 
 ## 12. Método y autocrítica
 
@@ -347,6 +377,7 @@ hay nada" de "no llegué a mirar".**
     ├── MRZScanner.swift        cámara + Vision (OCR de la MRZ)
     ├── CedulaReader.swift      ÚNICO punto de contacto con NFCPassportReader
     ├── AutenticidadPasiva.swift  Fase 2: cadena de confianza + hueco del CSCA
+    ├── CardSecurity.swift      Fase 2 bis: firma de EF.CardSecurity (dominio del chip)
     ├── FaceMatch.swift         Fase 3: protocolo del comparador + relleno Vision
     ├── ComparadorCoreML.swift  Fase 3: embeddings faciales (hueco del modelo)
     ├── LivenessARKit.swift     Fase 3: liveness TrueDepth (profundidad 3D + retos)
@@ -356,6 +387,8 @@ hay nada" de "no llegué a mirar".**
     ├── Traza.swift             captura de la traza (OSLogStore) — solo depuración
     ├── Info.plist              AIDs, permisos, OSLogPreferences (depuración)
     └── Validador.entitlements  entitlement de NFC
+├── Terceros/NFCPassportReader/ copia local 3.0.2 con lectura de EF.CardSecurity y PACE con CAN
+└── herramientas/vigilar-csca.py vigilante del anfitrión del CSCA (DNS y borde de Oracle Cloud)
 ```
 
 ## 14. Avisos

@@ -43,6 +43,9 @@ struct ContentView: View {
     @State private var mostrarImportadorCSCA = false
     @State private var cedulaNacionalMRZ: String?
     @State private var avisoMRZ: String?
+    // Prueba de investigación: abrir el chip con el CAN del frente en vez de la MRZ.
+    @State private var usarCAN = false
+    @State private var can = ""
 
     @StateObject private var lector = CedulaReader()
     @StateObject private var explorador = ExploradorChip()
@@ -83,6 +86,7 @@ struct ContentView: View {
                 if let datos = lector.datos {
                     seccionDecision(datos)
                     seccionSeguridad(datos.seguridad)
+                    seccionCardSecurity(datos.seguridad.cardSecurity)
                     if let foto = datos.foto {
                         seccionTitular(foto)
                     }
@@ -142,7 +146,7 @@ struct ContentView: View {
                 if let datos = lector.datos {
                     switch n {
                     case 0: seccionDecision(datos)
-                    case 1: seccionSeguridad(datos.seguridad)
+                    case 1: seccionSeguridad(datos.seguridad); seccionCardSecurity(datos.seguridad.cardSecurity)
                     case 2: if let f = datos.foto { seccionTitular(f) }
                     default: seccionResultado(datos)
                     }
@@ -336,6 +340,19 @@ struct ContentView: View {
                 Label("Escanear MRZ con la cámara", systemImage: "text.viewfinder")
             }
 
+            Toggle("Usar el CAN del frente", isOn: $usarCAN)
+            if usarCAN {
+                Fila("CAN") {
+                    TextField("6 dígitos", text: $can)
+                        .keyboardType(.numberPad)
+                        .multilineTextAlignment(.trailing)
+                        .font(.system(.body, design: .monospaced))
+                        .onChange(of: can) { nuevo in
+                            can = String(nuevo.filter { $0.isNumber }.prefix(6))
+                        }
+                }
+            }
+
             if let cedula = cedulaNacionalMRZ {
                 Fila("Cédula en la MRZ", valor: cedula)
                     .font(.footnote)
@@ -358,7 +375,7 @@ struct ContentView: View {
         } header: {
             Text("Datos de la MRZ (reverso)")
         } footer: {
-            Text("Las fechas van en YYMMDD, no en DD/MM/AAAA. El escáner las rellena solo.\n\nEstos tres campos son la llave del chip y quedan guardados en el dispositivo, sin cifrar, hasta que pulses «Olvidar estos datos».")
+            Text("Las fechas van en YYMMDD, no en DD/MM/AAAA. El escáner las rellena solo.\n\nEstos tres campos son la llave del chip y quedan guardados en el dispositivo, sin cifrar, hasta que pulses «Olvidar estos datos».\n\nEl CAN son los seis dígitos impresos en vertical en la esquina superior derecha del frente: si el chip lo acepta, basta una foto del frente para leerlo.")
         }
     }
 
@@ -386,10 +403,14 @@ struct ContentView: View {
         Section {
             Button {
                 Task {
-                    await lector.leer(documento: documento,
-                                      nacimiento: nacimiento,
-                                      expiracion: expiracion,
-                                      opcion: opcion)
+                    if usarCAN {
+                        await lector.leerConCAN(can)
+                    } else {
+                        await lector.leer(documento: documento,
+                                          nacimiento: nacimiento,
+                                          expiracion: expiracion,
+                                          opcion: opcion)
+                    }
                 }
             } label: {
                 HStack {
@@ -565,7 +586,7 @@ struct ContentView: View {
             sello("Canal cifrado (PACE)", s.pace.lowercased().contains("success"),
                   "La llave derivada de la MRZ abrió el chip.")
             sello("Chip no clonado (Chip Auth.)", s.chipAutenticado,
-                  "El chip probó tener la clave privada del DG14. Copiar los datos a un chip virgen no supera esto.")
+                  "El chip probó tener la clave privada del DG14. Que esa clave sea la de la JCE depende del SOD (y de su raíz) y de EF.CardSecurity.")
             sello("Datos sin manipular (hashes SOD)", s.sinManipular,
                   "Los hashes de los grupos leídos cuadran con los que declara el SOD.")
             sello("Firma del emisor (Passive Auth.)", s.firmaVerificada,
@@ -581,6 +602,43 @@ struct ContentView: View {
             Text("Seguridad")
         } footer: {
             Text("Los tres primeros sellos no necesitan la JCE. El cuarto —la firma del emisor— se cierra al importar el certificado raíz (CSCA) abajo.")
+        }
+    }
+
+    /// Segundo dominio de confianza del chip: EF.CardSecurity firma los parámetros PACE
+    /// (EF.CardAccess) con su propio firmante, que no es el de la JCE.
+    @ViewBuilder
+    private func seccionCardSecurity(_ cs: ResultadoCardSecurity?) -> some View {
+        Section {
+            if let cs {
+                sello("Firma de EF.CardSecurity", cs.firmaValida,
+                      cs.firmaValida ? "La firma CMS verifica con el certificado que viaja dentro."
+                                     : "La firma CMS no verifica con el certificado embebido.")
+                Fila("Firmante", valor: cs.firmante ?? "—").font(.caption)
+                Fila("Emisor", valor: cs.emisor ?? "—").font(.caption)
+                Fila("Clave", valor: "\(cs.algoritmoClave ?? "?") · \(cs.validoDesde ?? "?") → \(cs.validoHasta ?? "?")")
+                    .font(.caption)
+                Fila("Contenido firmado", valor: cs.descripcionContenido ?? "—").font(.caption)
+                if let firma = cs.algoritmoFirma { Fila("Algoritmo de firma", valor: firma).font(.caption) }
+                if let coincide = cs.coincideCardAccess {
+                    Fila("Igual a EF.CardAccess", valor: coincide ? "sí" : "NO").font(.caption)
+                        .foregroundColor(coincide ? .secondary : .orange)
+                }
+                if let firmado = cs.firmadoEn { Fila("Firmado en", valor: firmado).font(.caption) }
+                ForEach(cs.advertencias, id: \.self) { aviso in
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
+                        Text(aviso).font(.caption2).foregroundColor(.secondary)
+                    }
+                }
+            } else {
+                Text("EF.CardSecurity no se leyó en esta lectura.")
+                    .font(.footnote).foregroundColor(.secondary)
+            }
+        } header: {
+            Text("Chip · EF.CardSecurity (dominio aparte del SOD)")
+        } footer: {
+            Text("El SOD y EF.CardSecurity los firma firmantes distintos: el primero es la identidad (JCE), el segundo los parámetros PACE (hoy, un certificado de desarrollo RSA-1024). Sin una raíz publicada para cada dominio, ninguno prueba por sí solo al emisor.")
         }
     }
 
