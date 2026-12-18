@@ -98,6 +98,8 @@ final class CedulaReader: ObservableObject {
     private var ultimoDocumento: NFCPassportModel?
 
     var hayCSCA: Bool { AutenticidadPasiva.hayCSCA }
+    /// Ancla que se usará: el CSCA importado o, si no hay, la raíz recuperada.
+    var origenAncla: OrigenAncla? { AutenticidadPasiva.origenAncla }
 
     private let lector = PassportReader()
 
@@ -131,7 +133,7 @@ final class CedulaReader: ObservableObject {
             observaciones: nil, momentoPersonalizacion: nil, firma: foto,
             dg13Texto: "NNN-NN-AAAA-NN-NNNNNNNN · 224 · 13449 · 1705 · 00", dg13Hex: "6D405C0A5F11…",
             seguridad: Seguridad(pace: "PACEStatus.success", bac: "notDone",
-                                 chipAutenticado: true, sinManipular: true, firmaVerificada: false,
+                                 chipAutenticado: true, sinManipular: true, firmaVerificada: true,
                                  gruposDeclarados: ["DG1", "DG2", "DG3", "DG7", "DG11", "DG12", "DG13", "DG14"],
                                  cardSecurity: ResultadoCardSecurity(
                                     firmante: "C=DE, O=cryptovision, OU=development, CN=DS",
@@ -144,8 +146,9 @@ final class CedulaReader: ObservableObject {
                                     algoritmoFirma: "sha256WithRSAEncryption",
                                     advertencias: ["Clave RSA-1024: tamaño obsoleto para firmar un documento de identidad."],
                                     firmadoEn: nil)))
-        autenticidad = ResultadoAuth(integridad: true, firmaAncladaCSCA: false,
-                                     habiaCSCA: false, veredicto: .integraSinAnclar)
+        autenticidad = ResultadoAuth(integridad: true, firmaAncladaCSCA: true,
+                                     habiaCSCA: true, veredicto: .genuinaConRaizRecuperada,
+                                     origenAncla: .recuperada)
         estado = .ok
     }
 
@@ -173,7 +176,8 @@ final class CedulaReader: ObservableObject {
 
     private func veredictoEnBitacora() -> String {
         guard let a = autenticidad else { return "" }
-        let ancla = a.habiaCSCA ? (a.firmaAncladaCSCA ? "raíz OK" : "raíz no encadena")
+        let nombre = a.origenAncla == .recuperada ? "raíz recuperada" : "raíz importada"
+        let ancla = a.habiaCSCA ? (a.firmaAncladaCSCA ? "\(nombre) OK" : "\(nombre) no encadena")
                                 : "sin CSCA"
         return "🔐 Autenticidad: \(a.veredicto.titulo) · integridad \(a.integridad ? "OK" : "FALLA") · \(ancla)"
     }

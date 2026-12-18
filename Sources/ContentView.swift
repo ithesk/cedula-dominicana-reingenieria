@@ -541,15 +541,19 @@ struct ContentView: View {
     private var filaCSCA: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Image(systemName: lector.hayCSCA ? "checkmark.shield.fill" : "shield.slash")
-                    .foregroundColor(lector.hayCSCA ? .green : .secondary)
-                Text(lector.hayCSCA ? "Certificado raíz (CSCA) cargado" : "Sin certificado raíz (CSCA)")
+                Image(systemName: lector.hayCSCA ? "checkmark.shield.fill"
+                                : (lector.origenAncla == .recuperada ? "key.horizontal.fill" : "shield.slash"))
+                    .foregroundColor(lector.hayCSCA ? .green
+                                     : (lector.origenAncla == .recuperada ? .orange : .secondary))
+                Text(lector.hayCSCA ? "Certificado raíz (CSCA) importado"
+                     : (lector.origenAncla == .recuperada ? "Raíz recuperada de la firma del DSC"
+                        : "Sin certificado raíz (CSCA)"))
                     .font(.subheadline)
                 Spacer()
             }
             Text(lector.hayCSCA
-                 ? "El validador puede probar que el emisor es la JCE."
-                 : "Sin él se lee y se comprueba la integridad, pero no se puede probar el emisor. Impórtalo cuando la JCE lo publique o te lo entregue (.pem).")
+                 ? "El validador usa el certificado que importaste y puede probar que el emisor es la JCE."
+                 : "Se verifica contra la clave raíz recuperada de la firma ECDSA del DSC (P-384, SHA-1 E8:09…, recuperada el \(AnclaRecuperada.fechaRecuperacion)). Prueba la firma; el nombre y la vigencia de la raíz no están probados hasta que la JCE publique su CSCA. Si lo importas, prevalece sobre la recuperada.")
                 .font(.caption2).foregroundColor(.secondary)
             HStack(spacing: 14) {
                 Button {
@@ -590,7 +594,11 @@ struct ContentView: View {
             sello("Datos sin manipular (hashes SOD)", s.sinManipular,
                   "Los hashes de los grupos leídos cuadran con los que declara el SOD.")
             sello("Firma del emisor (Passive Auth.)", s.firmaVerificada,
-                  s.firmaVerificada ? "Verificada." : "PENDIENTE: necesita el CSCA de la JCE. Sin esto, un falsificador con su propio SOD autofirmado pasaría los sellos de arriba.")
+                  s.firmaVerificada
+                    ? (lector.origenAncla == .recuperada
+                        ? "Verificada con la clave raíz recuperada (P-384, SKI E8:09…). No es aún el certificado publicado por la JCE: la firma está probada, el nombre y la vigencia de la raíz no."
+                        : "Verificada con el certificado CSCA importado.")
+                    : "PENDIENTE: necesita el CSCA de la JCE. Sin esto, un falsificador con su propio SOD autofirmado pasaría los sellos de arriba.")
 
             if !s.gruposDeclarados.isEmpty {
                 Fila("El SOD declara", valor: s.gruposDeclarados.joined(separator: ", "))

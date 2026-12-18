@@ -103,10 +103,92 @@ def recuperar(der):
     return None, aki
 
 
+# --- Certificado de anclaje sintético -------------------------------------------------
+
+def _tlv(etiqueta, valor):
+    if len(valor) < 0x80:
+        lb = bytes([len(valor)])
+    else:
+        n = (len(valor).bit_length() + 7) // 8
+        lb = bytes([0x80 | n]) + len(valor).to_bytes(n, "big")
+    return bytes([etiqueta]) + lb + valor
+
+
+def _oid(texto):
+    p = [int(x) for x in texto.split(".")]
+    cuerpo = bytes([p[0] * 40 + p[1]])
+    for n in p[2:]:
+        if n == 0:
+            cuerpo += b"\x00"
+            continue
+        ch = []
+        while n:
+            ch.insert(0, n & 0x7F)
+            n >>= 7
+        cuerpo += bytes([b | 0x80 for b in ch[:-1]] + [ch[-1]])
+    return _tlv(0x06, cuerpo)
+
+
+def _entero(n):
+    b = n.to_bytes(max(1, (n.bit_length() + 7) // 8), "big")
+    if b[0] & 0x80:
+        b = b"\x00" + b
+    return _tlv(0x02, b)
+
+
+def _utc(anio, mes, dia):
+    return _tlv(0x17, f"{anio % 100:02d}{mes:02d}{dia:02d}000000Z".encode())
+
+
+def _gen(anio, mes, dia):
+    return _tlv(0x18, f"{anio:04d}{mes:02d}{dia:02d}000000Z".encode())
+
+
+def construir_certificado_ancla(der_dsc, punto):
+    """Devuelve un PEM de certificado con la clave recuperada como 'JCE CSCA'.
+
+    No está emitido por la JCE: el DN del emisor se copia del DSC, la clave es la
+    recuperada y la autocontrafirma es un relleno (el certificado de una raíz no se
+    verifica a sí mismo por defecto en OpenSSL). Sirve para fijar el ancla en el
+    validador y demostrar la cadena; el día que la JCE publique su certificado, se
+    compara con este.
+    """
+    cert = hijos(der_dsc)[0][1]
+    tbs = hijos(cert)[0][1]
+    campos = hijos(tbs)
+    i = 1 if campos[0][0] == 0xA0 else 0
+    emisor_tlv = campos[i + 2][2]   # salta serial (i) y signature (i+1)
+    # SPKI con el punto recuperado.
+    spki = _tlv(0x30, _tlv(0x30, _oid("1.2.840.10045.2.1") + _oid("1.3.132.0.34"))
+                + _tlv(0x03, b"\x00" + punto))
+    # Extensiones: basicConstraints CA crítico, keyUsage critical y SKI.
+    ski = hashlib.sha1(punto).digest()
+    ext_bc = _tlv(0x30, _oid("2.5.29.19") + _tlv(0x01, b"\xff") + _tlv(0x04, _tlv(0x30, _tlv(0x01, b"\xff"))))
+    ext_ku = _tlv(0x30, _oid("2.5.29.15") + _tlv(0x01, b"\xff")
+                  + _tlv(0x04, _tlv(0x03, b"\x01\x06")))  # keyCertSign + cRLSign
+    ext_ski = _tlv(0x30, _oid("2.5.29.14") + _tlv(0x04, _tlv(0x04, ski)))
+    extensiones = _tlv(0xA3, _tlv(0x30, ext_bc + ext_ku + ext_ski))
+    # Autocontrafirma de relleno: ECDSA-Sig-Value {r=1, s=1}. No se verifica como ancla.
+    firma_relleno = _tlv(0x30, _entero(1) + _entero(1))
+    tbs_cuerpo = (_tlv(0xA0, _entero(2)) + _entero(0x4A43454353544131)
+                  + _tlv(0x30, _oid("1.2.840.10045.4.3.3"))
+                  + emisor_tlv
+                  + _tlv(0x30, _utc(2025, 12, 17) + _gen(2045, 12, 17))
+                  + emisor_tlv + spki + extensiones)
+    certificado = _tlv(0x30, _tlv(0x30, tbs_cuerpo)
+                       + _tlv(0x30, _oid("1.2.840.10045.4.3.3"))
+                       + _tlv(0x03, b"\x00" + firma_relleno))
+    import base64
+    b64 = base64.encodebytes(certificado).decode().replace("\n", "")
+    lineas = "\n".join(b64[i:i + 64] for i in range(0, len(b64), 64))
+    return "-----BEGIN CERTIFICATE-----\n" + lineas + "\n-----END CERTIFICATE-----\n"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("dsc", nargs="*", help="certificados firmantes (DER) del SOS/EF.SOD")
     ap.add_argument("--autoprueba", action="store_true", help="usa los vectores de Pruebas/vectores")
+    ap.add_argument("--ancla", metavar="SALIDA.pem", help="escribe un certificado de anclaje sintético con la clave recuperada")
     args = ap.parse_args()
 
     rutas = args.dsc
@@ -140,6 +222,10 @@ def main():
     if claves:
         print("\nClave pública recuperada (PEM):")
         print(VerifyingKey.from_string(claves[0], curve=NIST384p).to_pem().decode())
+        if args.ancla:
+            with open(args.ancla, "w") as f:
+                f.write(construir_certificado_ancla(der, claves[0]))
+            print("Certificado de anclaje sintético escrito en", args.ancla)
 
 
 if __name__ == "__main__":

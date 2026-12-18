@@ -77,6 +77,8 @@ enum MotorDecision {
         switch auth.veredicto {
         case .genuina:
             return EstadoCheck(etiqueta: "Genuina", estado: .verde, detalle: "Firma encadena al CSCA de la JCE.")
+        case .genuinaConRaizRecuperada:
+            return EstadoCheck(etiqueta: "Genuina", estado: .verde, detalle: "Firma encadena a la raíz recuperada de la firma del DSC (la JCE aún no publica la suya).")
         case .integraSinAnclar:
             return EstadoCheck(etiqueta: "Genuina", estado: .ambar, detalle: "Íntegra, pero falta el CSCA para probar el emisor.")
         case .emisorNoReconocido:

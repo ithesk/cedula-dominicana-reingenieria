@@ -112,11 +112,12 @@ datos ──hash──▶ SOD ──firma──▶ DSC ──firma──▶ CSCA
   SOD. Verificado a mano, **7/7, en las dos cédulas** (Passive Authentication de datos).
 - **DSC → SOD (firma):** la firma del SOD es válida bajo el certificado firmante embebido
   (`CMS Verification successful`).
-- **CSCA → DSC (raíz):** pendiente. El certificado raíz de la JCE **no viaja en el chip** (el
-  SOD trae un solo certificado) y **no está en las master lists internacionales**: 0 de la
-  República Dominicana (`C=DO`) entre 112 países y 588 CSCA de la lista alemana (BSI, mayo
-  2026). Además esos directorios son de **pasaportes**; la cédula usa una raíz de identidad
-  nacional propia (`CN=JCE CSCA`), que probablemente solo reparta la JCE.
+- **CSCA → DSC (raíz):** el certificado raíz de la JCE **no viaja en el chip** (el SOD trae un
+  solo certificado) y **no está en las master lists internacionales**: 0 de la República
+  Dominicana (`C=DO`) entre 112 países y 588 CSCA de la lista alemana (BSI, mayo 2026). Además
+  esos directorios son de **pasaportes**; la cédula usa una raíz de identidad nacional propia
+  (`CN=JCE CSCA`). **La clave pública de esa raíz sí se puede recuperar hoy de la firma del
+  DSC** (ver abajo): el validador la usa como ancla si no se importa el CSCA oficial.
 
 Datos de la raíz y el firmante:
 
@@ -313,7 +314,7 @@ offline**. Detalle de cada pantalla con capturas y código en [`docs/GUIA-APP.md
 | Fase | Qué hace | Estado |
 |---|---|---|
 | **1 · Leer** | MRZ → PACE → 9 grupos + foto | funcionando |
-| **2 · Genuina** | cadena de Passive Authentication; **CSCA como hueco** | construida |
+| **2 · Genuina** | cadena de Passive Authentication; CSCA importable o **raíz recuperada** | funcionando |
 | **3 · Titular** | emparejamiento (Core ML) + liveness (ARKit·TrueDepth); **modelo como hueco** | construida |
 | **4 · Decisión** | semáforo de los tres controles + constancia mínima (Ley 172-13) | construida |
 
@@ -325,8 +326,10 @@ _Capturas reales de la app en el simulador, con datos ficticios._
 
 **Los dos huecos enchufables** (sin tocar el flujo):
 
-- **Certificado raíz (CSCA):** un `.pem` de la JCE. Al importarlo, la Fase 2 pasa de "íntegro"
-  a "genuino" y reverifica sin releer. Interfaz: `AutenticidadPasiva`.
+- **Certificado raíz (CSCA):** un `.pem` de la JCE. Si no está, la aplicación verifica contra
+  la **clave raíz recuperada** de la firma del DSC (`AnclaRecuperada.swift`) y el veredicto es
+  «Genuino · raíz recuperada». Al importar el CSCA oficial, prevalece y el veredicto es
+  «Documento genuino». Interfaz: `AutenticidadPasiva`.
 - **Modelo de rostro (Core ML):** un MobileFaceNet/ArcFace en `.mlmodel` para matching 1:1 de
   producción. Sin él, cae a Vision (orientativo). Interfaz: `ComparadorFacial`.
 
